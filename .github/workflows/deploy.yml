@@ -41,6 +41,19 @@ jobs:
 
           docker rm -f test-site
 
+      # Step 4: Configure GitHub Pages
+      - name: Configure Pages
+        uses: actions/configure-pages@v6
+
+      # Step 5: Upload the tested website files.
+      # The upload happens here, not in the deploy job: deploy-pages can fail
+      # with "No artifacts named github-pages were found" when it runs right
+      # after the upload in the same job (actions/deploy-pages#458).
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: ./site
+
   # JOB 2: DEPLOY WEBSITE
   deploy:
     needs: build-image
@@ -51,21 +64,7 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
 
     steps:
-      # Step 1: Checkout source code
-      - name: Checkout source code
-        uses: actions/checkout@v5
-
-      # Step 2: Configure GitHub Pages
-      - name: Configure Pages
-        uses: actions/configure-pages@v6
-
-      # Step 3: Upload website files
-      - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v5
-        with:
-          path: ./site
-
-      # Step 4: Deploy website
+      # Deploy the artifact uploaded by build-image
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v5

@@ -1,0 +1,71 @@
+name: Build and Deploy
+
+# Trigger workflow whenever code is pushed to main
+on:
+  push:
+    branches: [ main ]
+
+  # Allow manual execution
+  workflow_dispatch:
+
+# Required GitHub permissions
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+jobs:
+  # JOB 1: BUILD DOCKER IMAGE
+  build-image:
+    runs-on: ubuntu-latest
+
+    steps:
+      # Step 1: Download repository code
+      - name: Checkout source code
+        uses: actions/checkout@v5
+
+      # Step 2: Build Docker image
+      - name: Build Docker image
+        run: docker build -t my-site:${{ github.sha }} .
+
+      # Step 3: Run container and test website
+      - name: Smoke test container
+        run: |
+          docker run -d -p 8080:80 \
+            --name test-site \
+            my-site:${{ github.sha }}
+
+          sleep 3
+
+          curl --fail http://localhost:8080
+
+          docker rm -f test-site
+
+  # JOB 2: DEPLOY WEBSITE
+  deploy:
+    needs: build-image
+    runs-on: ubuntu-latest
+
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      # Step 1: Checkout source code
+      - name: Checkout source code
+        uses: actions/checkout@v5
+
+      # Step 2: Configure GitHub Pages
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      # Step 3: Upload website files
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: ./site
+
+      # Step 4: Deploy website
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

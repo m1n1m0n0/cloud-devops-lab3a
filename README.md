@@ -40,8 +40,8 @@ docker rm -f my-site-test
 
 ```mermaid
 flowchart LR
-    A[Push to main] --> B[build-image<br/>docker build + curl smoke test]
-    B -- success --> C[deploy<br/>upload site/ and deploy to Pages]
+    A[Push to main] --> B[build-image<br/>docker build + curl smoke test<br/>upload site/ as Pages artifact]
+    B -- success --> C[deploy<br/>deploy-pages]
     B -- failure --> D[deploy skipped<br/>live site unchanged]
     C --> E[m1n1m0n0.github.io/cloud-devops-lab3a]
 ```

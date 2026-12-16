@@ -13,7 +13,7 @@
 3. [Lab 3A – Containerize a Website Using Docker](#lab-3a--containerize-a-website-using-docker)
 4. [Lab 3A – Interview questions](#lab-3a--interview-questions)
 5. [Lab 3B – Automate Docker Build and Deployment Using GitHub Actions](#lab-3b--automate-docker-build-and-deployment-using-github-actions)
-6. [Lab 3B – The deploy-pages@v4 failure and how I fixed it](#lab-3b--the-deploy-pagesv4-failure-and-how-i-fixed-it)
+6. [Lab 3B – The Pages deploy failure and how I fixed it](#lab-3b--the-pages-deploy-failure-and-how-i-fixed-it)
 7. [Lab 3B – Continuous deployment and negative test](#lab-3b--continuous-deployment-and-negative-test)
 8. [Troubleshooting log](#troubleshooting-log)
 9. [Notes on the handout](#notes-on-the-handout)
@@ -25,11 +25,12 @@
 | --- | --- |
 | Lab 3A checklist | 9/9 done, plus extra experiments (port conflict, two containers from one image, removing an image that is in use, broken `COPY`) |
 | Lab 3B checklist | 11/11 done |
-| Pipeline runs | 5 runs: 3 green on the first attempt, 1 intentionally red, 1 deploy failure caused by `deploy-pages@v4` that I diagnosed and fixed |
+| Pipeline runs | 9 runs. Runs #1, #2 and #6 hit an intermittent Pages deploy failure (open issue [actions/deploy-pages#458](https://github.com/actions/deploy-pages/issues/458)), which I diagnosed and worked around. Run #4 was red on purpose. Runs #7 to #9 after the workaround were all green on the first attempt. |
 | Live site | Version 1.1, "Welcome to My Automated DevOps Pipeline!" |
 
-The commit history follows the handout's commit messages, with one extra commit
-(`Upgrade Pages actions to current major versions`) that fixes a real deployment problem described below.
+The commit history follows the handout's commit messages, plus three of my own:
+`Upgrade Pages actions to current major versions` (my first attempt at a fix, which turned out not to be one),
+`Add Lab 3 write-up, README and evidence`, and `Upload Pages artifact in the build job` (the real workaround). All three are described below.
 
 ```mermaid
 gitGraph
@@ -41,6 +42,8 @@ gitGraph
     commit id: "Upgrade Pages actions" tag: "run 3"
     commit id: "Introduce build error" type: REVERSE tag: "run 4"
     commit id: "Fix Docker build path" tag: "run 5"
+    commit id: "Add Lab 3 write-up" type: REVERSE tag: "run 6"
+    commit id: "Upload artifact in build job" type: HIGHLIGHT tag: "runs 7-9"
 ```
 
 ## Environment
@@ -271,26 +274,26 @@ After the first deployment, the Pages API reports `build_type: workflow` and the
 
 ### The workflow
 
-[`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) is the handout's workflow, with one change:
-the three Pages actions use their current major versions. The reason is in the next section.
+[`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) is the handout's workflow with two changes, both explained in the next section:
+the three Pages actions use their current major versions, and the Pages artifact is uploaded in `build-image` instead of in `deploy`.
 
 | Section | Setting | Why |
 | --- | --- | --- |
 | Triggers | `push` to `main`, `workflow_dispatch` | Deploy on every push to `main`; allow manual runs from the Actions tab |
 | Permissions | `contents: read`, `pages: write`, `id-token: write` | Read the code, publish to Pages, and request the OIDC token that `deploy-pages` uses to prove which workflow is deploying |
-| Job 1 `build-image` | `checkout@v5`, `docker build -t my-site:${{ github.sha }} .`, then run the container and `curl --fail` it | Every build is tagged with the full commit SHA, for example `my-site:3730a3b64a019498ee20db1b8c9078711b0e61a4`, so each image can be traced to the commit it came from |
-| Job 2 `deploy` | `needs: build-image`, environment `github-pages`, then `configure-pages@v6`, `upload-pages-artifact@v5` with `path: ./site`, `deploy-pages@v5` | Runs only if job 1 succeeded, uploads only `site/` (not the Dockerfile or workflow), and publishes it |
+| Job 1 `build-image` | `checkout@v5`, `docker build -t my-site:${{ github.sha }} .`, run the container and `curl --fail` it, then `configure-pages@v6` and `upload-pages-artifact@v5` with `path: ./site` | Every build is tagged with the full commit SHA, for example `my-site:3730a3b64a019498ee20db1b8c9078711b0e61a4`, so each image can be traced to its commit. Only `site/` is uploaded (not the Dockerfile or the workflow), and only after the smoke test has passed. |
+| Job 2 `deploy` | `needs: build-image`, environment `github-pages`, `deploy-pages@v5` | Runs only if job 1 succeeded, and publishes exactly the artifact that job 1 tested and uploaded |
 
 ```mermaid
 flowchart TB
     subgraph J1[Job 1: build-image]
-        A1[Checkout] --> A2[docker build<br/>my-site:github.sha] --> A3[docker run -p 8080:80<br/>sleep 3, curl --fail<br/>docker rm -f]
+        A1[Checkout] --> A2[docker build<br/>my-site:github.sha] --> A3[docker run -p 8080:80<br/>sleep 3, curl --fail<br/>docker rm -f] --> A4[configure-pages] --> A5[upload-pages-artifact<br/>path ./site]
     end
     subgraph J2[Job 2: deploy - needs build-image]
-        B1[Checkout] --> B2[configure-pages] --> B3[upload-pages-artifact<br/>path ./site] --> B4[deploy-pages]
+        B1[deploy-pages]
     end
     J1 -- success --> J2
-    B4 --> P[GitHub Pages]
+    B1 --> P[GitHub Pages]
 ```
 
 An important point about this design: GitHub Pages does not run my Docker container. It serves the static files from `site/`.
@@ -302,12 +305,16 @@ In production, the same image would be pushed to a registry and run on a contain
 | Run | Commit | Result | Jobs | What it shows |
 | --- | --- | --- | --- | --- |
 | [#1](https://github.com/m1n1m0n0/cloud-devops-lab3a/actions/runs/49866146140) | `e82ebe5` Add GitHub Actions CD pipeline | Attempt 1 failed in `deploy`; the re-run was green | build-image 22s, deploy 20s | Version 1.0 went live after the re-run |
-| [#2](https://github.com/m1n1m0n0/cloud-devops-lab3a/actions/runs/49867449025) | `003b78a` Update website to version 1.1 | Failed in `deploy` on both attempts | build-image 18s, deploy 8s | The handout's `deploy-pages@v4` fails consistently, not by chance |
-| [#3](https://github.com/m1n1m0n0/cloud-devops-lab3a/actions/runs/49873444249) | `2b41adc` Upgrade Pages actions | Green on the first attempt | build-image 10s, deploy 12s | The fix works; version 1.1 went live |
+| [#2](https://github.com/m1n1m0n0/cloud-devops-lab3a/actions/runs/49867449025) | `003b78a` Update website to version 1.1 | Failed in `deploy` on both attempts | build-image 18s, deploy 8s | The failure repeats; it is not a one-off |
+| [#3](https://github.com/m1n1m0n0/cloud-devops-lab3a/actions/runs/49873444249) | `2b41adc` Upgrade Pages actions | Green on the first attempt | build-image 10s, deploy 12s | Version 1.1 went live. This looked like the fix, but run #6 proved otherwise |
 | [#4](https://github.com/m1n1m0n0/cloud-devops-lab3a/actions/runs/49873851670) | `6e5a512` Introduce intentional Docker build error | Red (intended) | build-image failed after 5s, deploy skipped | A failed build blocks the deploy |
 | [#5](https://github.com/m1n1m0n0/cloud-devops-lab3a/actions/runs/49874024529) | `3730a3b` Fix Docker build path | Green on the first attempt | build-image 17s, deploy 11s | Recovery; version 1.1 deployed again |
+| [#6](https://github.com/m1n1m0n0/cloud-devops-lab3a/actions/runs/49875117027) | `9b09fb8` Add Lab 3 write-up, README and evidence | Failed in `deploy` | build-image green, deploy failed | The same "Found 0 artifact(s)" error on `deploy-pages@v5`: the upgrade was not the fix |
+| [#7](https://github.com/m1n1m0n0/cloud-devops-lab3a/actions/runs/49877929320) | `b5bcff9` Upload Pages artifact in the build job | Green on the first attempt | build-image 23s, deploy 9s | The workaround works on a push |
+| [#8](https://github.com/m1n1m0n0/cloud-devops-lab3a/actions/runs/49878110084) | `b5bcff9` (manual, `workflow_dispatch`) | Green on the first attempt | build-image 14s, deploy 9s | The manual trigger works; the workaround works again |
+| [#9](https://github.com/m1n1m0n0/cloud-devops-lab3a/actions/runs/49878252431) | `b5bcff9` (manual, `workflow_dispatch`) | Green on the first attempt | build-image 13s, deploy 10s | Third green run in a row with the workaround |
 
-## Lab 3B – The deploy-pages@v4 failure and how I fixed it
+## Lab 3B – The Pages deploy failure and how I fixed it
 
 The first run failed in the `deploy` job, although `build-image` was green and the upload step had just succeeded:
 
@@ -329,11 +336,10 @@ How I narrowed it down:
 2. **Pushed version 1.1 (run 2).** It failed in exactly the same way on the first attempt: `Found 0 artifact(s)`. So the problem is repeatable, not a one-off.
 3. **Re-ran run 2's failed job.** This time the result was `Found 2 artifact(s)` and `Multiple artifacts named "github-pages" were unexpectedly found for this workflow run. Artifact count is 2.` The re-run had uploaded a second copy, and the action refused to choose between them.
 
-My reading: the action version the handout uses (`deploy-pages@v4`, a 2024 release that also printed a "Node.js 20 is deprecated" warning)
-looks up the artifact once, immediately, and does not cope with the artifact list it gets back today. It sees either none or too many.
-Run 1's re-run only worked because it happened to find exactly one.
+### First attempt: upgrade the actions (not the fix)
 
-**The fix:** I upgraded to the current releases of all three Pages actions in commit `2b41adc`:
+The handout's Pages actions are old releases, and the run also warned that they target Node.js 20. My first theory was that the old
+`deploy-pages@v4` was the problem, so in commit `2b41adc` I upgraded all three Pages actions to their current releases:
 
 | Action | Handout | Now | Release |
 | --- | --- | --- | --- |
@@ -341,8 +347,32 @@ Run 1's re-run only worked because it happened to find exactly one.
 | `actions/upload-pages-artifact` | v4 | v5 | v5.0.0, 2026-04-10: uses `upload-artifact` v7 |
 | `actions/deploy-pages` | v4 (Node 20) | v5 | v5.0.1, 2026-09-01: Node 24, backoff and jitter in deployment polling |
 
-**Verification:** runs #3 and #5 both deployed on the first attempt, with `Found 1 artifact(s)` and `Reported success!`, and without the Node 20 deprecation warning.
-I upgraded all three actions in one commit so that the upload and deploy steps come from matching current releases.
+Runs #3 and #5 then deployed on the first attempt, and I took that as proof. Run #6 (my write-up commit) showed it was not:
+`deploy-pages@v5` failed with exactly the same `Found 0 artifact(s)` error. The upgrade removed the Node 20 warning but did not fix the failure.
+Two green runs were luck, not proof.
+
+### The real cause
+
+Run #6's error matches an open issue in the `deploy-pages` repository,
+[actions/deploy-pages#458](https://github.com/actions/deploy-pages/issues/458) "Deployments intermittently failing, despite artifact appearing in summary page"
+(opened 2026-11-29). It reports the same error on `deploy-pages@v5` and says the failure is hit or miss.
+The failure happens when `deploy-pages` asks for the artifact list immediately after `upload-pages-artifact` has finished in the same job:
+the new artifact is sometimes not visible yet. As the issue discussion points out, the action does not retry that lookup.
+This probably also explains run 2's re-run: by then the first attempt's artifact was visible as well as the new one, so the lookup found 2.
+
+### The workaround
+
+The workaround reported in the issue is to upload the artifact in one job and run `deploy-pages` in a separate job.
+Starting the second job on a new runner takes a few seconds, which gives the artifact time to become visible.
+In commit `b5bcff9` I moved `configure-pages` and `upload-pages-artifact` to the end of `build-image`, after the smoke test.
+The `deploy` job now contains only `deploy-pages`.
+
+This is also a better design, not only a workaround. The deploy job publishes exactly the artifact that the tested job produced, instead of checking out the code a second time.
+
+**Verification:** run #7 (the push) and two manual runs (#8 and #9, which I started with the workflow's `workflow_dispatch` trigger)
+all deployed on the first attempt, each with `Found 1 artifact(s)` and `Reported success!`.
+Because the failure is intermittent, three green runs make the workaround very likely to be working, but they cannot prove it.
+The issue is still open upstream.
 
 ## Lab 3B – Continuous deployment and negative test
 
@@ -414,7 +444,7 @@ sequenceDiagram
 | Run a container smoke test using curl | Yes | `curl --fail http://localhost:8080` output above |
 | Configure the deploy job using `needs: build-image` | Yes | Deploy skipped in run #4 |
 | Upload the site directory as a Pages artifact | Yes | `path: ./site`, 494-byte artifact |
-| Deploy the website successfully | Yes | Runs #3 and #5 green on the first attempt |
+| Deploy the website successfully | Yes | Runs #3, #5, #7, #8 and #9 green on the first attempt |
 | Update the website and verify automatic redeployment | Yes | Version 1.1 screenshot |
 | Introduce an intentional build failure and demonstrate recovery | Yes | Runs #4 (red) and #5 (green) |
 
@@ -424,7 +454,7 @@ These are the problems I actually ran into, not the handout's list.
 
 | Problem | Cause | Fix |
 | --- | --- | --- |
-| `deploy-pages@v4`: "No artifacts named github-pages were found", and on a re-run "Multiple artifacts ... Artifact count is 2" | The 2024 action version does not reliably find the artifact uploaded in the same run | Upgraded the three Pages actions (commit `2b41adc`); every later run was green on the first attempt |
+| `deploy-pages`: "No artifacts named github-pages were found", and on a re-run "Multiple artifacts ... Artifact count is 2" (runs #1, #2 and #6, on both v4 and v5) | Intermittent problem when `deploy-pages` looks for the artifact right after it was uploaded in the same job ([actions/deploy-pages#458](https://github.com/actions/deploy-pages/issues/458), still open) | Upload the artifact in `build-image` and deploy in a separate job (commit `b5bcff9`). Upgrading the actions (commit `2b41adc`) only removed the Node 20 warning. |
 | Local history and GitHub had different first commits | I prepared the commits locally, and the GitHub repository was created with "Add a README file", which makes its own first commit | Rebased my lab commits onto GitHub's `Initial commit` before the first push, so the history is one straight line without a force-push |
 | `port is already allocated` left a container behind | `docker run` creates the container before it binds the port | `docker rm my-site-dup`; check `docker ps -a` after a failed `run` |
 | `docker rmi my-site`: conflict, image in use | A container, even a stopped one, still references the image | `docker stop` and `docker rm` the container first |
@@ -433,7 +463,7 @@ These are the problems I actually ran into, not the handout's list.
 
 ## Notes on the handout
 
-- **Pages action versions:** `configure-pages@v5`, `upload-pages-artifact@v4` and `deploy-pages@v4` failed for me on two runs in a row (details above). The current versions (v6, v5, v5) worked on every run.
+- **Pages deployment:** the handout uploads and deploys in the same job. That layout failed intermittently for me on both the handout's action versions and the current ones (details above). Uploading in `build-image` and deploying in a separate job worked on every run after the change. The handout's `configure-pages@v5` and `deploy-pages@v4` also trigger a Node.js 20 deprecation warning, which the current versions (v6 and v5) avoid.
 - **Version 2.0 versus 1.1:** Lab 3A changes the site to version 2.0, and Lab 3B then expects version 1.0 in GitHub and changes it to 1.1. This only works if the Lab 3A change is not committed, which the handout does not say. I kept 2.0 local.
 - **README:** Lab 3B's expected structure leaves out `README.md`, although Lab 3A creates one. It is still in the repository.
 - **`sleep 3` in the smoke test:** this worked on every run, because nginx starts in about a second. A retry loop such as `curl --retry 5 --retry-connrefused` would be more robust than a fixed wait, but I kept the handout's version.
@@ -444,5 +474,5 @@ These are the problems I actually ran into, not the handout's list.
 2. **`EXPOSE` documents and `-p` publishes.** `docker inspect` shows them in two separate places: `ExposedPorts` and `Ports`.
 3. **A pipeline is a chain of gates.** `needs: build-image` meant a broken `COPY` on `main` was never deployed. The live site stayed on the last good version during the red run.
 4. **Tagging images with the commit SHA makes every build traceable** to the exact code it came from.
-5. **"It worked after a re-run" is not a fix.** The first deploy failure looked random. Pushing again showed it was repeatable, and the re-run's "2 artifacts" error pointed to the action version. Upgrading fixed it, and two first-attempt green runs confirmed the fix.
+5. **Green runs are not proof for an intermittent failure.** I upgraded the actions, got two green runs and called it fixed. The next run failed in the same way. Searching the action's issue tracker found the real cause and a workaround. After that change, I ran the pipeline three times instead of trusting one green result, and I still describe the fix as a workaround, because the issue is open upstream.
 6. **Pages hosts files, not containers.** Docker here is a build-and-test gate. Running the container in production would need a registry and a container platform.
